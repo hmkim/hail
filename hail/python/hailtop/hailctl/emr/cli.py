@@ -26,13 +26,20 @@ def start(
     region: Ann[Optional[str], Opt(help='AWS region. Defaults to the AWS CLI region (`aws configure`).')] = None,
     num_workers: Ann[int, Opt('--num-workers', '--n-workers', '-w', help='Number of worker machines.')] = 2,
     master_instance_type: Ann[str, Opt(help='Instance type of the primary node.')] = 'm5.xlarge',
-    worker_instance_type: Ann[str, Opt(help='Instance type of the worker nodes.')] = 'm5.xlarge',
+    worker_instance_type: Ann[
+        Optional[str],
+        Opt(help='Instance type of the worker nodes. Defaults to m5.xlarge (the VEP profile default with --vep).'),
+    ] = None,
     subnet_id: Ann[Optional[str], Opt(help='VPC subnet for the cluster. Defaults to the default VPC subnet.')] = None,
     service_access_security_group: Ann[
         Optional[str], Opt(help='Service access security group. Required for private subnets.')
     ] = None,
     log_uri: Ann[Optional[str], Opt(help='S3 URI for EMR logs.')] = None,
     idle_timeout: Ann[int, Opt(help='Terminate the cluster after this many idle seconds (60-604800).')] = 3600,
+    vep: Ann[Optional[str], Opt(help='Install VEP and LoFTEE for the given reference genome (GRCh38 only).')] = None,
+    vep_manifest: Ann[
+        Optional[str], Opt('--vep-manifest', help='Local JSON profile that describes the VEP resources to install.')
+    ] = None,
     dry_run: Ann[bool, Opt(help="Print the EMR request but don't call AWS.")] = False,
 ):
     """Start an EMR cluster configured for Hail."""
@@ -50,6 +57,8 @@ def start(
         log_uri,
         idle_timeout,
         dry_run,
+        vep,
+        vep_manifest,
     )
 
 

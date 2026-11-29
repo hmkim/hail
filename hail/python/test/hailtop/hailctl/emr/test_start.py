@@ -18,6 +18,7 @@ def aws(monkeypatch):
     upload = Mock()
     monkeypatch.setattr(emr, 'emr_client', lambda region: client)
     monkeypatch.setattr(emr, 'upload_to_s3', upload)
+    monkeypatch.setattr(emr, 's3_bucket_region', lambda bucket: 'us-east-1')
     return client, upload
 
 
@@ -88,6 +89,111 @@ def test_rejects_bad_wheel(aws, wheel):
 def test_rejects_bad_idle_timeout(aws, timeout):
     res = runner.invoke(app, ['start', 'c', '--wheel', WHEEL, '--idle-timeout', timeout, '--dry-run'])
     assert res.exit_code != 0
+
+
+def write_vep_profile(tmp_path, **overrides):
+    profile = {
+        'schema_version': 1,
+        'reference_genome': 'GRCh38',
+        'vep_version': '113.4',
+        'loftee_version': '1.0.4_GRCh38',
+        'supported_regions': ['us-east-1'],
+        'image_uri': 'public.ecr.aws/example/vep@sha256:' + 'a' * 64,
+        'cache_uri': 's3://example/vep/cache.tar.gz',
+        'cache_sha256': 'b' * 64,
+        'cache_size_bytes': 25_000_000_000,
+        'base_config_uri': 's3://example/vep/base-config.json',
+        'base_config_sha256': 'c' * 64,
+        'loftee_resource_prefix_uri': 's3://example/vep/loftee/',
+        'loftee_manifest_sha256': 'd' * 64,
+        'loftee_size_bytes': 14_000_000_000,
+        'storage_size_gb': 200,
+        'recommended_core_instance_type': 'r5.2xlarge',
+        'executor_cores': 1,
+        'process_timeout_seconds': 600,
+        'stderr_max_bytes': 1_048_576,
+    }
+    profile.update(overrides)
+    path = tmp_path / 'vep.json'
+    path.write_text(json.dumps(profile))
+    return str(path)
+
+
+def test_vep_adds_bootstraps_storage_and_environment(aws, tmp_path):
+    client, upload = aws
+    profile = write_vep_profile(tmp_path)
+    res = runner.invoke(
+        app, ['start', 'c', '--wheel', WHEEL, '--region', 'us-east-1', '--vep', 'GRCh38', '--vep-manifest', profile]
+    )
+    assert res.exit_code == 0, res.output
+    request = client.run_job_flow.call_args.kwargs
+    assert [a['Name'] for a in request['BootstrapActions']] == [
+        'install-hail',
+        'install-vep-grch38',
+        'install-loftee-grch38',
+    ]
+    groups = request['Instances']['InstanceGroups']
+    assert groups[1]['InstanceType'] == 'r5.2xlarge'
+    for group in groups:
+        assert group['EbsConfiguration']['EbsBlockDeviceConfigs'][0]['VolumeSpecification']['SizeInGB'] == 200
+    configs = {c['Classification']: c for c in request['Configurations']}
+    assert configs['spark-defaults']['Properties']['spark.executorEnv.VEP_CONFIG_URI'] == 'file:///vep_data/vep.json'
+    export = configs['spark-env']['Configurations'][0]['Properties']
+    assert export['VEP_CONFIG_URI'] == 'file:///vep_data/vep.json'
+    uploaded = {call.args[0] for call in upload.call_args_list}
+    assert {a['ScriptBootstrapAction']['Path'] for a in request['BootstrapActions']} == uploaded
+
+
+def test_vep_explicit_worker_instance_type_is_kept(aws, tmp_path):
+    profile = write_vep_profile(tmp_path)
+    res = runner.invoke(
+        app,
+        [
+            'start',
+            'c',
+            '--wheel',
+            WHEEL,
+            '--region',
+            'us-east-1',
+            '--vep',
+            'GRCh38',
+            '--vep-manifest',
+            profile,
+            '--worker-instance-type',
+            'r5.4xlarge',
+            '--dry-run',
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.stdout)['Instances']['InstanceGroups'][1]['InstanceType'] == 'r5.4xlarge'
+
+
+def test_vep_requires_manifest_and_supported_region(aws, tmp_path):
+    assert (
+        runner.invoke(app, ['start', 'c', '--wheel', WHEEL, '--region', 'us-east-1', '--vep', 'GRCh38']).exit_code != 0
+    )
+    assert runner.invoke(app, ['start', 'c', '--wheel', WHEEL, '--vep-manifest', 'x.json']).exit_code != 0
+    profile = write_vep_profile(tmp_path)
+    res = runner.invoke(
+        app, ['start', 'c', '--wheel', WHEEL, '--region', 'eu-west-1', '--vep', 'GRCh38', '--vep-manifest', profile]
+    )
+    assert res.exit_code != 0
+    res = runner.invoke(
+        app, ['start', 'c', '--wheel', WHEEL, '--region', 'us-east-1', '--vep', 'GRCh37', '--vep-manifest', profile]
+    )
+    assert res.exit_code != 0
+
+
+def test_s3_bucket_region():
+    client = Mock()
+    for location, expected in [
+        (None, 'us-east-1'),
+        ('', 'us-east-1'),
+        ('EU', 'eu-west-1'),
+        ('ap-northeast-2', 'ap-northeast-2'),
+    ]:
+        client.get_bucket_location.return_value = {'LocationConstraint': location}
+        assert emr.s3_bucket_region('b', client) == expected
 
 
 def test_stop_and_list(aws):
