@@ -3,18 +3,22 @@ import hashlib
 import importlib.resources as ir
 import json
 import os
+import sys
 from typing import Optional
 from urllib.parse import urlparse
 
 import typer
 
 from . import emr
+from .vep import VEPProfileManifest, load_vep_profile
 
 # v1 supports exactly one EMR release.
 EMR_RELEASE_LABEL = 'emr-spark-8.1.0'
 EMR_PYTHON = '/usr/bin/python3.12'
 HAIL_JAR_PATH = '/usr/lib/hail/hail-all-spark.jar'
 OFF_HEAP_MEMORY_PER_CORE_MB = 1024
+VEP_CONFIG_URI = 'file:///vep_data/vep.json'
+DEFAULT_INSTANCE_TYPE = 'm5.xlarge'
 
 S3A_FILESYSTEM_CLASS = 'org.apache.hadoop.fs.s3a.S3AFileSystem'
 S3A_CORE_SITE_PROPERTIES = {
@@ -29,7 +33,7 @@ S3A_CORE_SITE_PROPERTIES = {
 }
 
 
-def hail_configurations() -> list[dict]:
+def hail_configurations(vep_profile: Optional[VEPProfileManifest] = None) -> list[dict]:
     spark_defaults = {
         'spark.jars': f'local://{HAIL_JAR_PATH}',
         'spark.driver.extraClassPath': HAIL_JAR_PATH,
@@ -46,22 +50,23 @@ def hail_configurations() -> list[dict]:
         'spark.executorEnv.HAIL_WORKER_OFF_HEAP_MEMORY_PER_CORE_MB': str(OFF_HEAP_MEMORY_PER_CORE_MB),
         'spark.pyspark.python': EMR_PYTHON,
     }
+    spark_env_export = {
+        'HAIL_CLOUD': 'aws',
+        'PYSPARK_PYTHON': EMR_PYTHON,
+        'SPARK_DIST_CLASSPATH': '$(hadoop classpath)',
+    }
+    if vep_profile is not None:
+        spark_defaults['spark.executorEnv.VEP_CONFIG_URI'] = VEP_CONFIG_URI
+        spark_defaults['spark.yarn.appMasterEnv.VEP_CONFIG_URI'] = VEP_CONFIG_URI
+        spark_defaults['spark.executor.cores'] = str(vep_profile.executor_cores)
+        spark_env_export['VEP_CONFIG_URI'] = VEP_CONFIG_URI
     return [
         {'Classification': 'core-site', 'Properties': copy.deepcopy(S3A_CORE_SITE_PROPERTIES)},
         {'Classification': 'spark-defaults', 'Properties': spark_defaults},
         {'Classification': 'spark', 'Properties': {'maximizeResourceAllocation': 'true'}},
         {
             'Classification': 'spark-env',
-            'Configurations': [
-                {
-                    'Classification': 'export',
-                    'Properties': {
-                        'HAIL_CLOUD': 'aws',
-                        'PYSPARK_PYTHON': EMR_PYTHON,
-                        'SPARK_DIST_CLASSPATH': '$(hadoop classpath)',
-                    },
-                }
-            ],
+            'Configurations': [{'Classification': 'export', 'Properties': spark_env_export}],
             'Properties': {},
         },
     ]
@@ -76,13 +81,13 @@ def check_wheel_uri(wheel: str) -> None:
         )
 
 
-def bootstrap_script() -> bytes:
-    return ir.files('hailtop.hailctl.emr').joinpath('resources/install-hail-emr.sh').read_bytes()
+def bootstrap_script(name: str = 'install-hail-emr') -> bytes:
+    return ir.files('hailtop.hailctl.emr').joinpath(f'resources/{name}.sh').read_bytes()
 
 
-def bootstrap_uri(wheel: str, script: bytes) -> str:
+def bootstrap_uri(wheel: str, script: bytes, name: str = 'install-hail-emr') -> str:
     """Content-addressed location next to the wheel, so the bootstrap needs no extra bucket."""
-    return f"{wheel.rsplit('/', 1)[0]}/bootstrap/install-hail-emr-{hashlib.sha256(script).hexdigest()}.sh"
+    return f"{wheel.rsplit('/', 1)[0]}/bootstrap/{name}-{hashlib.sha256(script).hexdigest()}.sh"
 
 
 def build_run_job_flow_kwargs(
@@ -97,6 +102,8 @@ def build_run_job_flow_kwargs(
     service_access_security_group: Optional[str],
     log_uri: Optional[str],
     idle_timeout: int,
+    vep_profile: Optional[VEPProfileManifest] = None,
+    vep_bootstrap_actions: Optional[list[dict]] = None,
 ) -> dict:
     instances: dict = {
         'InstanceGroups': [
@@ -119,7 +126,7 @@ def build_run_job_flow_kwargs(
         'Name': cluster_name,
         'ReleaseLabel': EMR_RELEASE_LABEL,
         'Applications': [{'Name': 'Spark'}],
-        'Configurations': hail_configurations(),
+        'Configurations': hail_configurations(vep_profile),
         'BootstrapActions': [
             {'Name': 'install-hail', 'ScriptBootstrapAction': {'Path': bootstrap_s3_uri, 'Args': [wheel]}}
         ],
@@ -133,9 +140,59 @@ def build_run_job_flow_kwargs(
             {'Key': 'hailctl', 'Value': 'emr'},
         ],
     }
+    if vep_profile is not None:
+        kwargs['BootstrapActions'].extend(copy.deepcopy(vep_bootstrap_actions or []))
+        # Cache and LoFTEE data are installed on the profile-sized volume of every node.
+        ebs = {
+            'EbsBlockDeviceConfigs': [
+                {
+                    'VolumeSpecification': {'VolumeType': 'gp3', 'SizeInGB': vep_profile.storage_size_gb},
+                    'VolumesPerInstance': 1,
+                }
+            ],
+            'EbsOptimized': True,
+        }
+        for group in instances['InstanceGroups']:
+            group['EbsConfiguration'] = copy.deepcopy(ebs)
+        kwargs['Tags'].extend([
+            {'Key': 'hail-vep-reference-genome', 'Value': vep_profile.reference_genome},
+            {'Key': 'hail-vep-version', 'Value': vep_profile.vep_version},
+            {'Key': 'hail-loftee-version', 'Value': vep_profile.loftee_version},
+        ])
     if log_uri is not None:
         kwargs['LogUri'] = log_uri
     return kwargs
+
+
+def _vep_bootstraps(
+    wheel: str, vep: str, vep_manifest: Optional[str], region: Optional[str]
+) -> tuple[VEPProfileManifest, list[dict], list[tuple[str, bytes]]]:
+    if vep != 'GRCh38':
+        raise typer.BadParameter('--vep currently supports only GRCh38.')
+    if vep_manifest is None:
+        raise typer.BadParameter('--vep requires --vep-manifest, a JSON profile of the VEP resources to install.')
+    resolved_region = emr.resolve_region(region)
+    try:
+        profile = load_vep_profile(vep_manifest)
+        profile.validate_region(resolved_region)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    vep_script = bootstrap_script('install-vep-emr')
+    loftee_script = bootstrap_script('install-loftee-emr')
+    vep_uri = bootstrap_uri(wheel, vep_script, 'install-vep-emr')
+    loftee_uri = bootstrap_uri(wheel, loftee_script, 'install-loftee-emr')
+    actions = [
+        {
+            'Name': 'install-vep-grch38',
+            'ScriptBootstrapAction': {'Path': vep_uri, 'Args': profile.base_bootstrap_args(resolved_region)},
+        },
+        {
+            'Name': 'install-loftee-grch38',
+            'ScriptBootstrapAction': {'Path': loftee_uri, 'Args': profile.loftee_bootstrap_args()},
+        },
+    ]
+    return profile, actions, [(vep_uri, vep_script), (loftee_uri, loftee_script)]
 
 
 def start(
@@ -146,16 +203,30 @@ def start(
     service_access_security_group: Optional[str],
     num_workers: int,
     master_instance_type: str,
-    worker_instance_type: str,
+    worker_instance_type: Optional[str],
     log_uri: Optional[str],
     idle_timeout: int,
     dry_run: bool,
+    vep: Optional[str] = None,
+    vep_manifest: Optional[str] = None,
 ) -> None:
     check_wheel_uri(wheel)
     if idle_timeout < 60 or idle_timeout > 604800:
         raise typer.BadParameter('--idle-timeout must be between 60 and 604800 seconds.')
+    if vep is None and vep_manifest is not None:
+        raise typer.BadParameter('--vep-manifest requires --vep GRCh38.')
     script = bootstrap_script()
     bootstrap_s3_uri = bootstrap_uri(wheel, script)
+    uploads = [(bootstrap_s3_uri, script)]
+
+    vep_profile = None
+    vep_bootstrap_actions = None
+    if vep is not None:
+        vep_profile, vep_bootstrap_actions, vep_uploads = _vep_bootstraps(wheel, vep, vep_manifest, region)
+        uploads.extend(vep_uploads)
+    if worker_instance_type is None:
+        worker_instance_type = vep_profile.recommended_core_instance_type if vep_profile else DEFAULT_INSTANCE_TYPE
+
     kwargs = build_run_job_flow_kwargs(
         cluster_name=cluster_name,
         bootstrap_s3_uri=bootstrap_s3_uri,
@@ -167,11 +238,17 @@ def start(
         service_access_security_group=service_access_security_group,
         log_uri=log_uri,
         idle_timeout=idle_timeout,
+        vep_profile=vep_profile,
+        vep_bootstrap_actions=vep_bootstrap_actions,
     )
     if dry_run:
         print(json.dumps(kwargs, indent=2))
         return
     client = emr.emr_client(region)
-    emr.upload_to_s3(bootstrap_s3_uri, script)
+    if vep_profile is not None:
+        for warning in vep_profile.region_warnings(emr.resolve_region(region), emr.s3_bucket_region):
+            print(f'Warning: {warning}.', file=sys.stderr)
+    for uri, data in uploads:
+        emr.upload_to_s3(uri, data)
     resp = client.run_job_flow(**kwargs)
     print(f"Started cluster {resp['JobFlowId']}.")

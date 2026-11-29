@@ -57,4 +57,25 @@ abort incomplete multipart uploads.
 Variant Effect Predictor (VEP)
 ------------------------------
 
-VEP on EMR is not supported yet.
+VEP and LoFTEE can be installed when you start a GRCh38 cluster:
+
+.. code-block:: text
+
+    hailctl emr start my-cluster --wheel s3://my-bucket/hail-0.2.140-py3-none-any.whl \
+        --vep GRCh38 --vep-manifest ./vep-grch38-profile.json
+
+Then, as on Dataproc, Hail finds the configuration on its own:
+
+.. code-block:: python
+
+    annotated = hl.vep(dataset)
+
+Hail does not publish AWS VEP resources, so you supply a JSON profile that describes yours: the
+container image (pinned by digest), the S3 locations and SHA256 checksums of the VEP cache,
+configuration and LoFTEE data, the AWS regions it supports, the disk size, the recommended worker
+instance type, and process limits. The profile's regions, image registry and buckets should match
+the cluster's region; ``hailctl`` warns when they differ. Resources are installed on every node when
+the cluster starts, so an existing cluster cannot be given VEP and must be recreated with ``--vep``.
+
+Only the commands in the profile can run VEP: the container runs behind a root-owned wrapper that
+checks every argument, and the ``hadoop`` and ``yarn`` users may call only that wrapper.

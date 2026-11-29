@@ -6,21 +6,39 @@ from hailtop.aiotools.router_fs import RouterAsyncFS
 from hailtop.utils import async_to_blocking
 
 
-def emr_client(region: Optional[str]):
-    """Create an EMR client.
+def resolve_region(region: Optional[str]) -> str:
+    """Return `region`, or the region boto3 resolves the way the AWS CLI does.
 
-    If `region` is None, boto3 resolves it the way the AWS CLI does: from the
-    AWS_REGION / AWS_DEFAULT_REGION environment variables or the profile set by
-    `aws configure`.
+    That is the AWS_REGION / AWS_DEFAULT_REGION environment variables or the
+    profile set by `aws configure`.
     """
     import boto3  # pylint: disable=import-outside-toplevel
 
-    session = boto3.session.Session(region_name=region)
-    if session.region_name is None:
+    resolved = region or boto3.session.Session().region_name
+    if resolved is None:
         raise typer.BadParameter(
             'Could not determine the AWS region. Use --region, or run `aws configure set region <region>`.'
         )
-    return session.client('emr')
+    return resolved
+
+
+def emr_client(region: Optional[str]):
+    import boto3  # pylint: disable=import-outside-toplevel
+
+    return boto3.session.Session(region_name=resolve_region(region)).client('emr')
+
+
+def s3_bucket_region(bucket: str, client=None) -> str:
+    if client is None:
+        import boto3  # pylint: disable=import-outside-toplevel
+
+        client = boto3.client('s3')
+    location = client.get_bucket_location(Bucket=bucket).get('LocationConstraint')
+    if location in (None, ''):
+        return 'us-east-1'
+    if location == 'EU':
+        return 'eu-west-1'
+    return location
 
 
 def upload_to_s3(dest_uri: str, data: bytes) -> None:
