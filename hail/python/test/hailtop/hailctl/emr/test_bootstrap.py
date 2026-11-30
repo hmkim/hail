@@ -1,4 +1,6 @@
 import subprocess
+import sys
+import zipfile
 from importlib import resources
 
 
@@ -9,6 +11,44 @@ def test_bootstrap_rejects_invalid_wheel_filename_before_installing():
     )
     assert result.returncode != 0
     assert 'does not end in a valid Hail wheel filename' in result.stderr
+
+
+def _requirements_filter_program() -> str:
+    script = resources.files('hailtop.hailctl.emr').joinpath('resources/install-hail-emr.sh').read_text()
+    start = script.index("<<'EOF'\n") + len("<<'EOF'\n")
+    return script[start : script.index('\nEOF\n', start)]
+
+
+def test_bootstrap_installs_hail_without_downloading_pyspark(tmp_path):
+    path = resources.files('hailtop.hailctl.emr').joinpath('resources/install-hail-emr.sh')
+    script = path.read_text()
+    assert 'pip install --no-deps "${wheel_path}"' in script
+    assert 'pip install -r "${requirements_path}"' in script
+    subprocess.run(['bash', '-n', str(path)], check=True)
+
+    wheel = tmp_path / 'hail-0.2.140-py3-none-any.whl'
+    metadata = '\n'.join([
+        'Metadata-Version: 2.1',
+        'Name: hail',
+        'Version: 0.2.140',
+        'Requires-Dist: numpy<3',
+        'Requires-Dist: pyspark<4.2,>=4.1.2',
+        'Requires-Dist: PySpark_Extra>=1',
+        'Requires-Dist: scipy>1.2; python_version >= "3.10"',
+        'Requires-Dist: pytest; extra == "dev"',
+        '',
+    ])
+    with zipfile.ZipFile(wheel, 'w') as zf:
+        zf.writestr('hail-0.2.140.dist-info/METADATA', metadata)
+
+    result = subprocess.run(
+        [sys.executable, '-', str(wheel)],
+        input=_requirements_filter_program(),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout.splitlines() == ['numpy<3', 'PySpark_Extra>=1', 'scipy>1.2; python_version >= "3.10"']
 
 
 def test_vep_bootstraps_use_only_scoped_docker_wrapper():
