@@ -38,6 +38,13 @@ def start(
     instance_profile: Ann[
         str, Opt(help='EC2 instance profile for the cluster nodes (EMR "JobFlowRole").')
     ] = 'EMR_EC2_DefaultRole',
+    hail_cloud: Ann[
+        bool,
+        Opt(
+            '--hail-cloud/--no-hail-cloud',
+            help='Set HAIL_CLOUD=aws on the cluster. Use --no-hail-cloud with Hail releases that do not accept it yet.',
+        ),
+    ] = True,
     log_uri: Ann[Optional[str], Opt(help='S3 URI for EMR logs.')] = None,
     idle_timeout: Ann[int, Opt(help='Terminate the cluster after this many idle seconds (60-604800).')] = 3600,
     vep: Ann[Optional[str], Opt(help='Install VEP and LoFTEE for the given reference genome (GRCh38 only).')] = None,
@@ -65,6 +72,7 @@ def start(
         vep_manifest,
         service_role=service_role,
         instance_profile=instance_profile,
+        set_hail_cloud=hail_cloud,
     )
 
 

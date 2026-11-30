@@ -57,6 +57,24 @@ def test_s3a_and_hail_cloud_configuration(aws):
     assert configs['spark-defaults']['Properties']['spark.executorEnv.HAIL_CLOUD'] == 'aws'
 
 
+def test_no_hail_cloud_leaves_hail_cloud_unset(aws):
+    res = runner.invoke(app, ['start', 'c', '--wheel', WHEEL, '--no-hail-cloud', '--dry-run'])
+    assert res.exit_code == 0, res.output
+    request = json.loads(res.stdout)
+    assert 'HAIL_CLOUD' not in res.stdout
+    assert request['BootstrapActions'][0]['ScriptBootstrapAction']['Args'] == [WHEEL, '--no-hail-cloud']
+    configs = {c['Classification']: c for c in request['Configurations']}
+    assert configs['core-site']['Properties']['fs.s3a.committer.name'] == 'magicv2'
+    assert configs['spark-env']['Configurations'][0]['Properties']['PYSPARK_PYTHON'] == '/usr/bin/python3.12'
+
+
+def test_hail_cloud_is_set_by_default(aws):
+    res = runner.invoke(app, ['start', 'c', '--wheel', WHEEL, '--dry-run'])
+    configs = {c['Classification']: c for c in json.loads(res.stdout)['Configurations']}
+    assert configs['spark-defaults']['Properties']['spark.yarn.appMasterEnv.HAIL_CLOUD'] == 'aws'
+    assert configs['spark-env']['Configurations'][0]['Properties']['HAIL_CLOUD'] == 'aws'
+
+
 def test_optional_network_options(aws):
     res = runner.invoke(
         app,

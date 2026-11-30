@@ -2,6 +2,7 @@
 # Install a Hail wheel on every EMR node.
 # Arguments:
 #   1 wheel S3 URI
+#   2 optional --no-hail-cloud: do not write HAIL_CLOUD=aws to /etc/environment
 
 set -euxo pipefail
 
@@ -51,4 +52,6 @@ fi
 sudo mkdir -p /usr/lib/hail
 sudo cp "${site_packages}/hail/backend/hail-all-spark.jar" /usr/lib/hail/hail-all-spark.jar
 
-echo 'HAIL_CLOUD=aws' | sudo tee -a /etc/environment
+if [[ "${2:-}" != "--no-hail-cloud" ]]; then
+    echo 'HAIL_CLOUD=aws' | sudo tee -a /etc/environment
+fi

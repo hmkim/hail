@@ -35,7 +35,7 @@ S3A_CORE_SITE_PROPERTIES = {
 }
 
 
-def hail_configurations(vep_profile: Optional[VEPProfileManifest] = None) -> list[dict]:
+def hail_configurations(vep_profile: Optional[VEPProfileManifest] = None, set_hail_cloud: bool = True) -> list[dict]:
     spark_defaults = {
         'spark.jars': f'local://{HAIL_JAR_PATH}',
         'spark.driver.extraClassPath': HAIL_JAR_PATH,
@@ -47,16 +47,19 @@ def hail_configurations(vep_profile: Optional[VEPProfileManifest] = None) -> lis
         'spark.executor.extraJavaOptions': '-Xss4M',
         'spark.executorEnv.PYTHONHASHSEED': '0',
         'spark.yarn.appMasterEnv.PYTHONHASHSEED': '0',
-        'spark.executorEnv.HAIL_CLOUD': 'aws',
-        'spark.yarn.appMasterEnv.HAIL_CLOUD': 'aws',
         'spark.executorEnv.HAIL_WORKER_OFF_HEAP_MEMORY_PER_CORE_MB': str(OFF_HEAP_MEMORY_PER_CORE_MB),
         'spark.pyspark.python': EMR_PYTHON,
     }
     spark_env_export = {
-        'HAIL_CLOUD': 'aws',
         'PYSPARK_PYTHON': EMR_PYTHON,
         'SPARK_DIST_CLASSPATH': '$(hadoop classpath)',
     }
+    if set_hail_cloud:
+        # HAIL_CLOUD=aws needs a Hail build whose RouterFS accepts 'aws'. Released Hail
+        # wheels without it read s3:// through Hadoop S3A when HAIL_CLOUD is unset.
+        spark_defaults['spark.executorEnv.HAIL_CLOUD'] = 'aws'
+        spark_defaults['spark.yarn.appMasterEnv.HAIL_CLOUD'] = 'aws'
+        spark_env_export['HAIL_CLOUD'] = 'aws'
     if vep_profile is not None:
         spark_defaults['spark.executorEnv.VEP_CONFIG_URI'] = VEP_CONFIG_URI
         spark_defaults['spark.yarn.appMasterEnv.VEP_CONFIG_URI'] = VEP_CONFIG_URI
@@ -108,6 +111,7 @@ def build_run_job_flow_kwargs(
     vep_bootstrap_actions: Optional[list[dict]] = None,
     service_role: str = DEFAULT_SERVICE_ROLE,
     instance_profile: str = DEFAULT_INSTANCE_PROFILE,
+    set_hail_cloud: bool = True,
 ) -> dict:
     instances: dict = {
         'InstanceGroups': [
@@ -130,9 +134,15 @@ def build_run_job_flow_kwargs(
         'Name': cluster_name,
         'ReleaseLabel': EMR_RELEASE_LABEL,
         'Applications': [{'Name': 'Spark'}],
-        'Configurations': hail_configurations(vep_profile),
+        'Configurations': hail_configurations(vep_profile, set_hail_cloud),
         'BootstrapActions': [
-            {'Name': 'install-hail', 'ScriptBootstrapAction': {'Path': bootstrap_s3_uri, 'Args': [wheel]}}
+            {
+                'Name': 'install-hail',
+                'ScriptBootstrapAction': {
+                    'Path': bootstrap_s3_uri,
+                    'Args': [wheel] if set_hail_cloud else [wheel, '--no-hail-cloud'],
+                },
+            }
         ],
         'Instances': instances,
         'AutoTerminationPolicy': {'IdleTimeout': idle_timeout},
@@ -228,6 +238,7 @@ def start(
     *,
     service_role: str = DEFAULT_SERVICE_ROLE,
     instance_profile: str = DEFAULT_INSTANCE_PROFILE,
+    set_hail_cloud: bool = True,
 ) -> None:
     check_wheel_uri(wheel)
     for option, value in (('--service-role', service_role), ('--instance-profile', instance_profile)):
@@ -264,6 +275,7 @@ def start(
         vep_bootstrap_actions=vep_bootstrap_actions,
         service_role=service_role,
         instance_profile=instance_profile,
+        set_hail_cloud=set_hail_cloud,
     )
     if dry_run:
         print(json.dumps(kwargs, indent=2))
