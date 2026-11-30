@@ -13,7 +13,7 @@ from . import emr
 from .vep import VEPProfileManifest, load_vep_profile
 
 # v1 supports exactly one EMR release.
-EMR_RELEASE_LABEL = 'emr-spark-8.1.0'
+EMR_RELEASE_LABEL = 'emr-spark-8.2.0'
 EMR_PYTHON = '/usr/bin/python3.12'
 HAIL_JAR_PATH = '/usr/lib/hail/hail-all-spark.jar'
 OFF_HEAP_MEMORY_PER_CORE_MB = 1024

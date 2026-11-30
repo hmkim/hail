@@ -27,7 +27,7 @@ def test_dry_run_prints_request_and_does_not_call_aws(aws):
     res = runner.invoke(app, ['start', 'c', '--wheel', WHEEL, '--dry-run'])
     assert res.exit_code == 0, res.output
     request = json.loads(res.stdout)
-    assert request['ReleaseLabel'] == 'emr-spark-8.1.0'
+    assert request['ReleaseLabel'] == 'emr-spark-8.2.0'
     assert request['ServiceRole'] == 'EMR_DefaultRole'
     assert request['JobFlowRole'] == 'EMR_EC2_DefaultRole'
     assert request['AutoTerminationPolicy'] == {'IdleTimeout': 3600}
