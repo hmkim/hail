@@ -47,6 +47,8 @@ ANCESTOR_NAME=human_ancestor.fa.gz
 ANCESTOR_FAI_NAME=human_ancestor.fa.gz.fai
 ANCESTOR_GZI_NAME=human_ancestor.fa.gz.gzi
 LOFTEE_SQL_NAME=loftee.sql.gz
+# A mount-mode profile may share this prefix and lists the uncompressed file too; copy mode ignores it.
+LOFTEE_SQL_PLAIN_NAME=loftee.sql
 SIZE_LOG=$WORKDIR/resource-sizes
 : > "$SIZE_LOG"
 declare -A RESOURCE_SHA256
@@ -84,7 +86,7 @@ while read -r checksum filename; do
   filename=${filename#\*}
   case "$filename" in
     "$LOFTEE_ARCHIVE_NAME"|"$VEP_CONFIG_NAME"|"$SAMTOOLS_SHIM_NAME"|\
-    "$GERP_NAME"|"$ANCESTOR_NAME"|"$ANCESTOR_FAI_NAME"|"$ANCESTOR_GZI_NAME"|"$LOFTEE_SQL_NAME") ;;
+    "$GERP_NAME"|"$ANCESTOR_NAME"|"$ANCESTOR_FAI_NAME"|"$ANCESTOR_GZI_NAME"|"$LOFTEE_SQL_NAME"|"$LOFTEE_SQL_PLAIN_NAME") ;;
     *) echo "LoFTEE manifest contains an unexpected path: $filename" >&2; exit 1;;
   esac
   RESOURCE_SHA256["$filename"]=$checksum

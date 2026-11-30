@@ -178,6 +178,18 @@ def _vep_bootstraps(
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
+    if profile.mode == 'mount':
+        # One bootstrap mounts the extracted cache and LoFTEE data from S3 instead of copying them.
+        mount_script = bootstrap_script('install-vep-emr-mount')
+        mount_uri = bootstrap_uri(wheel, mount_script, 'install-vep-emr-mount')
+        actions = [
+            {
+                'Name': 'install-vep-grch38-mount',
+                'ScriptBootstrapAction': {'Path': mount_uri, 'Args': profile.mount_bootstrap_args(resolved_region)},
+            }
+        ]
+        return profile, actions, [(mount_uri, mount_script)]
+
     vep_script = bootstrap_script('install-vep-emr')
     loftee_script = bootstrap_script('install-loftee-emr')
     vep_uri = bootstrap_uri(wheel, vep_script, 'install-vep-emr')
