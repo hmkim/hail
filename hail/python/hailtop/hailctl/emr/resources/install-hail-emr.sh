@@ -14,7 +14,22 @@ if [[ ! "${wheel_filename}" =~ ^hail-.+\.whl$ ]]; then
 fi
 wheel_path=/tmp/${wheel_filename}
 
-sudo dnf install -y gcc-c++ openblas-devel lapack-devel python3.12 python3.12-pip
+# Bootstrap actions run while EMR is still installing its own packages on the node
+# (for example the SSM agent), so the RPM lock can be busy. dnf does not wait for
+# the lock; retry until it is free.
+dnf_install() {
+    local attempt
+    for attempt in $(seq 1 30); do
+        if sudo dnf install -y "$@"; then
+            return 0
+        fi
+        echo "dnf install failed (attempt ${attempt}/30); retrying in 10 s" >&2
+        sleep 10
+    done
+    return 1
+}
+
+dnf_install gcc-c++ openblas-devel lapack-devel python3.12 python3.12-pip
 
 aws s3 cp "${wheel_uri}" "${wheel_path}"
 # EMR provides Spark. Installing the wheel with its dependencies would make pip

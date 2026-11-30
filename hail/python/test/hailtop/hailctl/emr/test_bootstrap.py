@@ -51,6 +51,35 @@ def test_bootstrap_installs_hail_without_downloading_pyspark(tmp_path):
     assert result.stdout.splitlines() == ['numpy<3', 'PySpark_Extra>=1', 'scipy>1.2; python_version >= "3.10"']
 
 
+def test_bootstrap_retries_dnf_while_rpm_lock_is_busy(tmp_path):
+    script = resources.files('hailtop.hailctl.emr').joinpath('resources/install-hail-emr.sh').read_text()
+    assert 'dnf_install gcc-c++ openblas-devel lapack-devel python3.12 python3.12-pip' in script
+    assert script.count('sudo dnf install') == 1
+
+    # Run only the dnf_install function with a fake sudo that fails twice, then succeeds.
+    start = script.index('dnf_install() {')
+    function = script[start : script.index('\n}\n', start) + 3]
+    counter = tmp_path / 'calls'
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    (fake_bin / 'sudo').write_text(
+        f'#!/bin/bash\nn=$(cat {counter} 2>/dev/null || echo 0); echo $((n+1)) > {counter}; [[ $n -ge 2 ]]\n'
+    )
+    (fake_bin / 'sudo').chmod(0o755)
+    (fake_bin / 'sleep').write_text('#!/bin/bash\nexit 0\n')
+    (fake_bin / 'sleep').chmod(0o755)
+    result = subprocess.run(
+        ['bash', '-c', f'set -euo pipefail\n{function}\ndnf_install pkg'],
+        env={'PATH': f'{fake_bin}:/usr/bin:/bin'},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert counter.read_text().strip() == '3'
+    assert result.stderr.count('retrying in 10 s') == 2
+
+
 def test_vep_bootstraps_use_only_scoped_docker_wrapper():
     base = resources.files('hailtop.hailctl.emr').joinpath('resources/install-vep-emr.sh').read_text()
     loftee = resources.files('hailtop.hailctl.emr').joinpath('resources/install-loftee-emr.sh').read_text()
