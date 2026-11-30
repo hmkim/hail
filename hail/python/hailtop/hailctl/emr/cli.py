@@ -34,6 +34,10 @@ def start(
     service_access_security_group: Ann[
         Optional[str], Opt(help='Service access security group. Required for private subnets.')
     ] = None,
+    service_role: Ann[str, Opt(help='IAM role that Amazon EMR uses to manage the cluster.')] = 'EMR_DefaultRole',
+    instance_profile: Ann[
+        str, Opt(help='EC2 instance profile for the cluster nodes (EMR "JobFlowRole").')
+    ] = 'EMR_EC2_DefaultRole',
     log_uri: Ann[Optional[str], Opt(help='S3 URI for EMR logs.')] = None,
     idle_timeout: Ann[int, Opt(help='Terminate the cluster after this many idle seconds (60-604800).')] = 3600,
     vep: Ann[Optional[str], Opt(help='Install VEP and LoFTEE for the given reference genome (GRCh38 only).')] = None,
@@ -59,6 +63,8 @@ def start(
         dry_run,
         vep,
         vep_manifest,
+        service_role=service_role,
+        instance_profile=instance_profile,
     )
 
 

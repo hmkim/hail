@@ -79,6 +79,37 @@ def test_optional_network_options(aws):
     assert 'Ec2SubnetId' not in json.loads(res.stdout)['Instances']
 
 
+def test_custom_service_role_and_instance_profile(aws):
+    client, _ = aws
+    res = runner.invoke(
+        app,
+        [
+            'start',
+            'c',
+            '--wheel',
+            WHEEL,
+            '--service-role',
+            'HailWorkshopEMRServiceRole',
+            '--instance-profile',
+            'HailWorkshopEMRInstanceProfile',
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    kwargs = client.run_job_flow.call_args.kwargs
+    assert kwargs['ServiceRole'] == 'HailWorkshopEMRServiceRole'
+    assert kwargs['JobFlowRole'] == 'HailWorkshopEMRInstanceProfile'
+
+
+@pytest.mark.parametrize('option', ['--service-role', '--instance-profile'])
+def test_rejects_empty_role_names(aws, option):
+    client, upload = aws
+    res = runner.invoke(app, ['start', 'c', '--wheel', WHEEL, option, ' ', '--dry-run'])
+    assert res.exit_code != 0
+    assert 'must not be empty' in res.output
+    client.run_job_flow.assert_not_called()
+    upload.assert_not_called()
+
+
 @pytest.mark.parametrize('wheel', ['gs://b/hail-1.whl', 's3://b/other.whl', 'hail-1.whl', 's3:///hail-1.whl'])
 def test_rejects_bad_wheel(aws, wheel):
     res = runner.invoke(app, ['start', 'c', '--wheel', wheel, '--dry-run'])

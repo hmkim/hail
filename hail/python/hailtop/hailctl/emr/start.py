@@ -19,6 +19,8 @@ HAIL_JAR_PATH = '/usr/lib/hail/hail-all-spark.jar'
 OFF_HEAP_MEMORY_PER_CORE_MB = 1024
 VEP_CONFIG_URI = 'file:///vep_data/vep.json'
 DEFAULT_INSTANCE_TYPE = 'm5.xlarge'
+DEFAULT_SERVICE_ROLE = 'EMR_DefaultRole'
+DEFAULT_INSTANCE_PROFILE = 'EMR_EC2_DefaultRole'
 
 S3A_FILESYSTEM_CLASS = 'org.apache.hadoop.fs.s3a.S3AFileSystem'
 S3A_CORE_SITE_PROPERTIES = {
@@ -104,6 +106,8 @@ def build_run_job_flow_kwargs(
     idle_timeout: int,
     vep_profile: Optional[VEPProfileManifest] = None,
     vep_bootstrap_actions: Optional[list[dict]] = None,
+    service_role: str = DEFAULT_SERVICE_ROLE,
+    instance_profile: str = DEFAULT_INSTANCE_PROFILE,
 ) -> dict:
     instances: dict = {
         'InstanceGroups': [
@@ -132,8 +136,8 @@ def build_run_job_flow_kwargs(
         ],
         'Instances': instances,
         'AutoTerminationPolicy': {'IdleTimeout': idle_timeout},
-        'ServiceRole': 'EMR_DefaultRole',
-        'JobFlowRole': 'EMR_EC2_DefaultRole',
+        'ServiceRole': service_role,
+        'JobFlowRole': instance_profile,
         'VisibleToAllUsers': True,
         'Tags': [
             {'Key': 'for-use-with-amazon-emr-managed-policies', 'Value': 'true'},
@@ -221,8 +225,14 @@ def start(
     dry_run: bool,
     vep: Optional[str] = None,
     vep_manifest: Optional[str] = None,
+    *,
+    service_role: str = DEFAULT_SERVICE_ROLE,
+    instance_profile: str = DEFAULT_INSTANCE_PROFILE,
 ) -> None:
     check_wheel_uri(wheel)
+    for option, value in (('--service-role', service_role), ('--instance-profile', instance_profile)):
+        if not value.strip():
+            raise typer.BadParameter(f'{option} must not be empty.')
     if idle_timeout < 60 or idle_timeout > 604800:
         raise typer.BadParameter('--idle-timeout must be between 60 and 604800 seconds.')
     if vep is None and vep_manifest is not None:
@@ -252,6 +262,8 @@ def start(
         idle_timeout=idle_timeout,
         vep_profile=vep_profile,
         vep_bootstrap_actions=vep_bootstrap_actions,
+        service_role=service_role,
+        instance_profile=instance_profile,
     )
     if dry_run:
         print(json.dumps(kwargs, indent=2))
