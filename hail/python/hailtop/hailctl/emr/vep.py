@@ -1,8 +1,8 @@
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import MISSING, dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 import botocore.session
@@ -41,8 +41,6 @@ class VEPProfileManifest:
     supported_regions: list[str]
     image_uri: str
     cache_uri: str
-    cache_sha256: str
-    cache_size_bytes: int
     base_config_uri: str
     base_config_sha256: str
     loftee_resource_prefix_uri: str
@@ -53,12 +51,20 @@ class VEPProfileManifest:
     executor_cores: int
     process_timeout_seconds: int
     stderr_max_bytes: int
+    # "copy" downloads and extracts the cache archive on every node (cache_uri is a
+    # tar.gz); "mount" mounts the extracted cache and LoFTEE data read-only with
+    # Mountpoint for Amazon S3 (cache_uri is an s3:// prefix ending in "/").
+    mode: str = 'copy'
+    cache_sha256: Optional[str] = None
+    cache_size_bytes: Optional[int] = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> 'VEPProfileManifest':
-        required = {field.name for field in cls.__dataclass_fields__.values()}
+        fields = cls.__dataclass_fields__.values()
+        known = {field.name for field in fields}
+        required = {field.name for field in fields if field.default is MISSING}
         missing = required - data.keys()
-        unknown = data.keys() - required
+        unknown = data.keys() - known
         if missing:
             raise ValueError(f"VEP profile is missing field(s): {', '.join(sorted(missing))}")
         if unknown:
@@ -70,6 +76,15 @@ class VEPProfileManifest:
     def validate(self) -> None:
         if type(self.schema_version) is not int or self.schema_version != 1:
             raise ValueError(f'unsupported VEP profile schema_version: {self.schema_version}')
+        if self.mode not in ('copy', 'mount'):
+            raise ValueError(f"mode must be 'copy' or 'mount', found {self.mode!r}")
+        if self.mode == 'copy':
+            if self.cache_sha256 is None or self.cache_size_bytes is None:
+                raise ValueError(
+                    "VEP profile is missing field(s): cache_sha256, cache_size_bytes (required in 'copy' mode)"
+                )
+        elif not isinstance(self.cache_uri, str) or not self.cache_uri.endswith('/'):
+            raise ValueError("in 'mount' mode cache_uri must be an s3:// prefix ending in '/'")
         if self.reference_genome != 'GRCh38':
             raise ValueError('the initial EMR VEP profile supports only GRCh38')
         if not isinstance(self.vep_version, str) or not self.vep_version:
@@ -91,16 +106,20 @@ class VEPProfileManifest:
         ):
             if not isinstance(uri, str) or not uri.startswith('s3://'):
                 raise ValueError(f'{name} must be an s3:// URI')
-        for name, digest in (
-            ('cache_sha256', self.cache_sha256),
+        digests = [
             ('base_config_sha256', self.base_config_sha256),
             ('loftee_manifest_sha256', self.loftee_manifest_sha256),
-        ):
+        ]
+        sizes = [('loftee_size_bytes', self.loftee_size_bytes)]
+        if self.cache_sha256 is not None:
+            digests.append(('cache_sha256', self.cache_sha256))
+        if self.cache_size_bytes is not None:
+            sizes.append(('cache_size_bytes', self.cache_size_bytes))
+        for name, digest in digests:
             if not isinstance(digest, str) or _SHA256_RE.fullmatch(digest) is None:
                 raise ValueError(f'{name} must be a lowercase 64-character SHA256 digest')
         for name, value in (
-            ('cache_size_bytes', self.cache_size_bytes),
-            ('loftee_size_bytes', self.loftee_size_bytes),
+            *sizes,
             ('storage_size_gb', self.storage_size_gb),
             ('executor_cores', self.executor_cores),
             ('process_timeout_seconds', self.process_timeout_seconds),
@@ -156,8 +175,22 @@ class VEPProfileManifest:
                 )
         return messages
 
+    def mount_bootstrap_args(self, region: str) -> list[str]:
+        self.validate_region(region)
+        assert self.mode == 'mount'
+        return [
+            self.cache_uri,
+            self.loftee_resource_prefix_uri.rstrip('/') + '/',
+            self.loftee_manifest_sha256,
+            self.image_uri,
+            region,
+            str(self.process_timeout_seconds),
+            str(self.stderr_max_bytes),
+        ]
+
     def base_bootstrap_args(self, region: str) -> list[str]:
         self.validate_region(region)
+        assert self.mode == 'copy' and self.cache_sha256 is not None and self.cache_size_bytes is not None
         return [
             self.cache_uri,
             self.cache_sha256,

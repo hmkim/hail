@@ -44,6 +44,50 @@ def test_profile_parses_and_builds_bootstrap_args(tmp_path):
     assert profile.loftee_bootstrap_args()[0] == 's3://example/vep/loftee'
 
 
+def mount_profile_dict(**overrides):
+    values = profile_dict(mode='mount', cache_uri='s3://example/vep/mount/homo_sapiens/')
+    del values['cache_sha256']
+    del values['cache_size_bytes']
+    values.update(overrides)
+    return values
+
+
+def test_profile_defaults_to_copy_mode():
+    profile = VEPProfileManifest.from_dict(profile_dict())
+    assert profile.mode == 'copy'
+
+
+def test_mount_profile_parses_and_builds_mount_bootstrap_args():
+    profile = VEPProfileManifest.from_dict(mount_profile_dict())
+    assert profile.mode == 'mount'
+    assert profile.cache_sha256 is None and profile.cache_size_bytes is None
+    assert profile.mount_bootstrap_args('us-east-1') == [
+        's3://example/vep/mount/homo_sapiens/',
+        's3://example/vep/loftee/',
+        'd' * 64,
+        'public.ecr.aws/example/vep@sha256:' + 'a' * 64,
+        'us-east-1',
+        '600',
+        '1048576',
+    ]
+    # A copy-mode digest is still validated when present.
+    with pytest.raises(ValueError, match='cache_sha256'):
+        VEPProfileManifest.from_dict(mount_profile_dict(cache_sha256='bad'))
+
+
+@pytest.mark.parametrize(
+    ('overrides', 'message'),
+    [
+        ({'mode': 'stream'}, "mode must be 'copy' or 'mount'"),
+        ({'mode': 'copy'}, 'cache_sha256, cache_size_bytes'),
+        ({'cache_uri': 's3://example/vep/mount/homo_sapiens'}, "ending in '/'"),
+    ],
+)
+def test_mount_profile_rejects_invalid_values(overrides, message):
+    with pytest.raises(ValueError, match=message):
+        VEPProfileManifest.from_dict(mount_profile_dict(**overrides))
+
+
 @pytest.mark.parametrize(
     ('overrides', 'message'),
     [

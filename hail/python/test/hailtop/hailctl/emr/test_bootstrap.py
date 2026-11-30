@@ -59,6 +59,9 @@ def test_vep_bootstraps_inject_process_controls_and_have_valid_shell_syntax():
     assert 'mktemp -d /mnt/loftee-emr-bootstrap.XXXXXX' in loftee
     assert 'WORKDIR=/mnt1/' not in loftee
     assert 'LOFTEE_ARCHIVE_NAME=loftee-v1.0.4_GRCh38.tar.gz' in loftee
+    # A shared manifest may also list the uncompressed SQLite file used by mount mode.
+    assert '"$LOFTEE_SQL_NAME"|"$LOFTEE_SQL_PLAIN_NAME") ;;' in loftee
+    assert 'aws s3 cp "$PREFIX/$LOFTEE_SQL_PLAIN_NAME"' not in loftee
     assert '"$LOFTEE_ARCHIVE_NAME" "$VEP_CONFIG_NAME" "$SAMTOOLS_SHIM_NAME"' in loftee
     assert 'sha256sum -c -' in loftee
     assert 'aws s3 cp "$PREFIX/$GERP_NAME" - --only-show-errors' in loftee
@@ -71,3 +74,45 @@ def test_vep_bootstraps_inject_process_controls_and_have_valid_shell_syntax():
     assert 'rm -rf /vep_data' not in loftee
     assert 'ln -sfn /mnt/vep_data /vep_data' not in loftee
     assert 'readlink -f /vep_data' in loftee
+
+
+def test_vep_mount_bootstrap_mounts_read_only_and_copies_only_verified_code():
+    script = resources.files('hailtop.hailctl.emr').joinpath('resources/install-vep-emr-mount.sh')
+    content = script.read_text()
+    subprocess.run(['bash', '-n', str(script)], check=True)
+
+    assert 'if [[ $# -ne 7 ]]; then' in content
+    assert 'mountpoint -q /mnt' in content
+    assert 'VEP_ROOT=/mnt/vep_data' in content
+    assert "config['process_timeout_seconds'] = int(timeout)" in content
+    assert "config['stderr_max_bytes'] = int(stderr_max)" in content
+    # Both prefixes are mounted read-only with Mountpoint and never written.
+    assert 'mount-s3 --foreground --read-only --allow-other' in content
+    assert '--metadata-ttl indefinite' in content
+    assert content.count('mount_s3_prefix hail-vep-') == 2
+    assert 'aws s3 sync' not in content
+    # Large data is not downloaded; only code and config are copied after checksum verification.
+    assert 'aws s3 cp "${LOFTEE_PREFIX_URI}SHA256SUMS"' in content
+    assert 'printf \'%s  %s\\n\' "$MANIFEST_SHA256" "$MANIFEST" | sha256sum -c -' in content
+    assert 'for filename in "$LOFTEE_ARCHIVE_NAME" "$VEP_CONFIG_NAME" "$SAMTOOLS_SHIM_NAME"; do' in content
+    assert 'aws s3 cp "${LOFTEE_PREFIX_URI}${GERP_NAME}"' not in content
+    assert 'stream_verify_sha256' not in content
+    assert 'tar --no-same-owner --no-same-permissions -xzf "$WORKDIR/$LOFTEE_ARCHIVE_NAME"' in content
+    # The SQLite conservation file is read from the mount (shared fcntl locks are served by the kernel)
+    # after its checksum is verified; it is not downloaded or decompressed.
+    assert 'LOFTEE_SQL_NAME=loftee.sql\n' in content
+    assert 'gzip -dc' not in content
+    assert (
+        '"${RESOURCE_SHA256[$LOFTEE_SQL_NAME]}" "$VEP_ROOT/loftee_mount/$LOFTEE_SQL_NAME" | sha256sum -c -' in content
+    )
+    assert '"$ANCESTOR_GZI_NAME" "$LOFTEE_SQL_NAME"; do' in content
+    assert 'ln -s "/vep_data/loftee_mount/$filename" "$VEP_ROOT/loftee_data/$filename"' in content
+    # Same scoped wrapper and sudoers rules as copy mode; the container sees the same paths.
+    assert 'usermod -aG docker' not in content
+    assert 'chmod 666' not in content and 'chmod 777' not in content
+    assert 'hadoop ALL=(root) NOPASSWD: /usr/local/libexec/vep-emr-root *' in content
+    assert 'yarn ALL=(root) NOPASSWD: /usr/local/libexec/vep-emr-root *' in content
+    assert 'exec sudo -n /usr/local/libexec/vep-emr-root "$@"' in content
+    assert '-v /vep_data/loftee_mount:/vep_data/loftee_mount:ro' in content
+    assert 'arguments do not match the installed GRCh38 LoFTEE profile' in content
+    assert 'cleanup_registry_credentials' in content and 'trap cleanup EXIT' in content

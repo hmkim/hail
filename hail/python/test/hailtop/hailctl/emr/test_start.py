@@ -144,6 +144,38 @@ def test_vep_adds_bootstraps_storage_and_environment(aws, tmp_path):
     assert {a['ScriptBootstrapAction']['Path'] for a in request['BootstrapActions']} == uploaded
 
 
+def test_vep_mount_mode_uses_single_mount_bootstrap(aws, tmp_path):
+    client, upload = aws
+    profile = write_vep_profile(
+        tmp_path, mode='mount', cache_uri='s3://example/vep/mount/homo_sapiens/', storage_size_gb=100
+    )
+    res = runner.invoke(
+        app, ['start', 'c', '--wheel', WHEEL, '--region', 'us-east-1', '--vep', 'GRCh38', '--vep-manifest', profile]
+    )
+    assert res.exit_code == 0, res.output
+    request = client.run_job_flow.call_args.kwargs
+    actions = request['BootstrapActions']
+    assert [a['Name'] for a in actions] == ['install-hail', 'install-vep-grch38-mount']
+    assert actions[1]['ScriptBootstrapAction']['Path'].startswith(
+        's3://my-bucket/wheels/bootstrap/install-vep-emr-mount-'
+    )
+    assert actions[1]['ScriptBootstrapAction']['Args'] == [
+        's3://example/vep/mount/homo_sapiens/',
+        's3://example/vep/loftee/',
+        'd' * 64,
+        'public.ecr.aws/example/vep@sha256:' + 'a' * 64,
+        'us-east-1',
+        '600',
+        '1048576',
+    ]
+    for group in request['Instances']['InstanceGroups']:
+        assert group['EbsConfiguration']['EbsBlockDeviceConfigs'][0]['VolumeSpecification']['SizeInGB'] == 100
+    configs = {c['Classification']: c for c in request['Configurations']}
+    assert configs['spark-defaults']['Properties']['spark.executorEnv.VEP_CONFIG_URI'] == 'file:///vep_data/vep.json'
+    uploaded = {call.args[0] for call in upload.call_args_list}
+    assert {a['ScriptBootstrapAction']['Path'] for a in actions} == uploaded
+
+
 def test_vep_explicit_worker_instance_type_is_kept(aws, tmp_path):
     profile = write_vep_profile(tmp_path)
     res = runner.invoke(
