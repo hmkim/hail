@@ -22,6 +22,33 @@ DEFAULT_INSTANCE_TYPE = 'm5.xlarge'
 DEFAULT_SERVICE_ROLE = 'EMR_DefaultRole'
 DEFAULT_INSTANCE_PROFILE = 'EMR_EC2_DefaultRole'
 
+# EMR's own spark-defaults put these on the driver and executor classpath. Setting
+# spark.{driver,executor}.extraClassPath through a configuration replaces that value, so the
+# Hail JAR is put first and EMR's entries are kept. Without them, features EMR turns on by
+# default fail at SparkContext start, for example the Glue OpenLineage listener on
+# emr-spark-8.2.0 (ClassNotFoundException: io.openlineage.spark.agent.OpenLineageSparkListener).
+# Entries for components that are not installed are harmless.
+EMR_DEFAULT_EXTRA_CLASSPATH = [
+    '/usr/lib/hadoop-lzo/lib/*',
+    '/usr/lib/hadoop/hadoop-aws.jar',
+    '/usr/share/aws/aws-java-sdk/*',
+    '/usr/share/aws/aws-java-sdk-v2/*',
+    '/usr/share/aws/glue-openlineage-spark/lib/*',
+    '/usr/share/aws/emr/goodies/lib/emr-spark-goodies.jar',
+    '/usr/share/aws/dq/lib/*',
+    '/usr/share/aws/connectors/lib/*',
+    '/usr/share/aws/emr/security/conf',
+    '/usr/share/aws/emr/security/lib/*',
+    '/usr/share/aws/redshift/jdbc/*',
+    '/usr/share/aws/redshift/spark-redshift/lib/*',
+    '/usr/share/aws/kinesis/spark-sql-kinesis/lib/*',
+    '/usr/share/aws/hmclient/lib/aws-glue-datacatalog-spark-client.jar',
+    '/usr/share/java/Hive-JSON-Serde/hive-openx-serde.jar',
+]
+# EMR also lists each entry again under /docker for Docker-on-YARN containers. Those copies are
+# left out because EMR limits each configuration property to 1024 characters.
+EXTRA_CLASSPATH = ':'.join([HAIL_JAR_PATH, *EMR_DEFAULT_EXTRA_CLASSPATH])
+
 S3A_FILESYSTEM_CLASS = 'org.apache.hadoop.fs.s3a.S3AFileSystem'
 S3A_CORE_SITE_PROPERTIES = {
     'fs.s3.impl': S3A_FILESYSTEM_CLASS,
@@ -38,8 +65,8 @@ S3A_CORE_SITE_PROPERTIES = {
 def hail_configurations(vep_profile: Optional[VEPProfileManifest] = None, set_hail_cloud: bool = True) -> list[dict]:
     spark_defaults = {
         'spark.jars': f'local://{HAIL_JAR_PATH}',
-        'spark.driver.extraClassPath': HAIL_JAR_PATH,
-        'spark.executor.extraClassPath': HAIL_JAR_PATH,
+        'spark.driver.extraClassPath': EXTRA_CLASSPATH,
+        'spark.executor.extraClassPath': EXTRA_CLASSPATH,
         'spark.serializer': 'org.apache.spark.serializer.KryoSerializer',
         'spark.kryo.registrator': 'is.hail.kryo.HailKryoRegistrator',
         'spark.task.maxFailures': '20',

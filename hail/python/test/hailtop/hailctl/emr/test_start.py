@@ -75,6 +75,16 @@ def test_hail_cloud_is_set_by_default(aws):
     assert configs['spark-env']['Configurations'][0]['Properties']['HAIL_CLOUD'] == 'aws'
 
 
+def test_extra_classpath_keeps_emr_defaults(aws):
+    res = runner.invoke(app, ['start', 'c', '--wheel', WHEEL, '--dry-run'])
+    props = {c['Classification']: c for c in json.loads(res.stdout)['Configurations']}['spark-defaults']['Properties']
+    for key in ['spark.driver.extraClassPath', 'spark.executor.extraClassPath']:
+        entries = props[key].split(':')
+        assert entries[0] == '/usr/lib/hail/hail-all-spark.jar'
+        assert '/usr/share/aws/glue-openlineage-spark/lib/*' in entries
+        assert len(key) + len(props[key]) <= 1024  # EMR configuration property limit
+
+
 def test_optional_network_options(aws):
     res = runner.invoke(
         app,
